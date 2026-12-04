@@ -142,7 +142,13 @@ def tls_context(args):
         raise ValueError("HTTPS to an IP literal requires --sni <name> or --insecure")
     return ctx, sni
 
-
+def output_paths(prefix):
+    return {
+        "csv": Path(f"{prefix}.csv"),
+        "json": Path(f"{prefix}.json"),
+        "raw": Path(f"{prefix}.raw.txt"),
+    }
+    
 def preflight(args):
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     need = args.connections + 64
@@ -159,10 +165,12 @@ def preflight(args):
               file=sys.stderr)
         return False
     if not args.force:
-        for suffix in (".csv", ".json", ".raw.txt"):
-            if Path(args.out + suffix).exists():
-                print(f"[setup] {args.out + suffix} exists; use a new --out or --force.",
-                      file=sys.stderr)
+        for path in output_paths(args.out).values():
+            if path.exists() or path.is_symlink():
+                print(
+                    f"[setup] {path} exists; use a new --out or --force.",
+                    file=sys.stderr,
+                )
                 return False
     return True
 
@@ -546,30 +554,54 @@ class Test:
                 "local resource errors invalidate target-impact claims for this run",
             ],
         }
-        base = Path(self.args.out)
-        with base.with_suffix(".csv").open("w", newline="", encoding="utf-8") as f:
+        output = output_paths(self.args.out)
+        mode = "w" if self.args.force else "x"
+
+        with output["csv"].open(mode, newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
             for c in cs:
-                w.writerow({"request_id": c.rid, "armed_utc": c.armed_utc,
-                            "armed_ns": c.armed_ns, "released_ns": c.released_ns,
-                            "responded_ns": c.responded_ns, "hold_event": c.hold_event,
-                            "hold_ns": c.hold_ns, "released": c.released,
-                            "status": c.status, "headers_ms": c.headers_ms,
-                            "idle_ms": c.idle_ms, "body_bytes": c.body_bytes,
-                            "framing": c.framing, "error": c.error, "detail": c.detail})
-        base.with_suffix(".json").write_text(
-            json.dumps({"summary": summary, "records": FIELDS and [
-                {"request_id": c.rid, "status": c.status, "error": c.error,
-                 "hold_event": c.hold_event, "headers_ms": c.headers_ms,
-                 "idle_ms": c.idle_ms, "released": c.released} for c in cs]},
-                indent=2), encoding="utf-8")
-        paths = [base.with_suffix(".csv"), base.with_suffix(".json")]
+                w.writerow({
+                    "request_id": c.rid,
+                    "armed_utc": c.armed_utc,
+                    "armed_ns": c.armed_ns,
+                    "released_ns": c.released_ns,
+                    "responded_ns": c.responded_ns,
+                    "hold_event": c.hold_event,
+                    "hold_ns": c.hold_ns,
+                    "released": c.released,
+                    "status": c.status,
+                    "headers_ms": c.headers_ms,
+                    "idle_ms": c.idle_ms,
+                    "body_bytes": c.body_bytes,
+                    "framing": c.framing,
+                    "error": c.error,
+                    "detail": c.detail,
+                })
+
+        records = [
+            {
+                "request_id": c.rid,
+                "status": c.status,
+                "error": c.error,
+                "hold_event": c.hold_event,
+                "headers_ms": c.headers_ms,
+                "idle_ms": c.idle_ms,
+                "released": c.released,
+            }
+            for c in cs
+        ]
+
+        with output["json"].open(mode, encoding="utf-8") as f:
+            json.dump({"summary": summary, "records": records}, f, indent=2)
+
+        paths = [output["csv"], output["json"]]
+
         if self.samples:
-            raw = base.with_suffix(".raw.txt")
-            raw.write_text("# first observed raw samples; not a random sample\n"
-                           + "\n".join(self.samples), encoding="utf-8")
-            paths.append(raw)
+            with output["raw"].open(mode, encoding="utf-8") as f:
+                f.write("# first observed raw samples; not a random sample\n")
+                f.write("\n".join(self.samples))
+            paths.append(output["raw"])
         print(json.dumps(summary, indent=2))
         for p in paths:
             digest = hashlib.sha256(p.read_bytes()).hexdigest()
